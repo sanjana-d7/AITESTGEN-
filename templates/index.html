@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description"
+    content="AI-powered test case and test description generation from user stories — fine-tuned T5 & Qwen, Flask, real-time inference." />
+  <title>ai-testgen · Story → tests (T5 & Qwen)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600;1,9..144,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+</head>
+
+<body>
+  <header class="header">
+    <div class="badge-row">
+      <span class="badge">Flask full-stack</span>
+      <span class="badge">Fine-tuned T5</span>
+      <span class="badge">Fine-tuned Qwen</span>
+      <span class="badge">Live inference</span>
+    </div>
+    <h1>Turn stories into sparkly test suites<span class="sparkle" aria-hidden="true">✨</span></h1>
+    <p class="sub">
+      End-to-end AI app: paste a user story and get structured <strong>test cases</strong> plus narrative
+      <strong>test descriptions</strong>, powered by your custom T5 (seq2seq) and Qwen (instruct) checkpoints — wired through Flask with real-time generation.
+    </p>
+  </header>
+
+  <main class="shell">
+    <section class="panel input-panel">
+      <h2>Your user story</h2>
+      <p class="hint">Drop in acceptance criteria or story text. First run may download weights; CPU can take a little — grab tea while the models work their magic.</p>
+      <textarea id="story" rows="14"
+        placeholder="As a shopper, I want to save items to a wishlist so I can purchase them later…"></textarea>
+
+      <div class="engines">
+        <label class="pick"><input type="radio" name="engine" value="t5" checked />
+          <span><strong>T5 / Flan-style</strong> — seq2seq checkpoint via <code>T5_MODEL_ID</code></span></label>
+        <label class="pick"><input type="radio" name="engine" value="qwen" />
+          <span><strong>Qwen instruct</strong> — causal LM via <code>QWEN_MODEL_ID</code></span></label>
+      </div>
+
+      <button type="button" id="btn-go">Generate tests & descriptions</button>
+      <p id="status" class="status" aria-live="polite"></p>
+    </section>
+
+    <section class="panel out-panel">
+      <h2>Results</h2>
+      <p id="parse-note" class="parse-note hidden"></p>
+      <div id="cases" class="cases"></div>
+      <div id="descs" class="descs"></div>
+      <details class="raw-wrap">
+        <summary>Peek at raw model output</summary>
+        <pre id="raw" class="raw"></pre>
+      </details>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <strong>ai-testgen</strong> — point <code>.env</code> at your fine-tuned T5 and Qwen weights for production-style QA assist.
+  </footer>
+
+  <script>
+    const storyEl = document.getElementById("story");
+    const btn = document.getElementById("btn-go");
+    const statusEl = document.getElementById("status");
+    const casesEl = document.getElementById("cases");
+    const descsEl = document.getElementById("descs");
+    const rawEl = document.getElementById("raw");
+    const noteEl = document.getElementById("parse-note");
+
+    function engine() {
+      const r = document.querySelector("input[name=engine]:checked");
+      return r ? r.value : "t5";
+    }
+
+    function esc(s) {
+      const map = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" };
+      return String(s).replace(/[&<>"']/g, (c) => map[c] || c);
+    }
+
+    btn.addEventListener("click", async () => {
+      const story = storyEl.value.trim();
+      casesEl.innerHTML = "";
+      descsEl.innerHTML = "";
+      rawEl.textContent = "";
+      noteEl.textContent = "";
+      noteEl.classList.add("hidden");
+      if (!story) {
+        statusEl.textContent = "Add a story first — your QA buddies are waiting 💗";
+        return;
+      }
+      btn.disabled = true;
+      statusEl.textContent = "Running inference… (this can take a moment)";
+      try {
+        const r = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ story, engine: engine() }),
+        });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || r.statusText);
+        if (j.parse_note) {
+          noteEl.textContent = j.parse_note;
+          noteEl.classList.remove("hidden");
+        }
+        const cases = j.test_cases || [];
+        casesEl.innerHTML = cases.length
+          ? "<h3>Test cases · " + esc(j.engine || "model") + "</h3>" +
+            cases.map(renderCase).join("")
+          : "<p class=\"muted\">No structured test cases extracted — check raw output.</p>";
+        const ds = j.test_descriptions || [];
+        descsEl.innerHTML = ds.length
+          ? "<h3>Test descriptions</h3>" +
+            ds.map((d, i) => "<article class=\"card\"><h4>" + esc(d.title || "Suite " + (i + 1)) + "</h4><p>" + esc(d.summary || "") + "</p></article>").join("")
+          : "";
+        rawEl.textContent = j.raw || "";
+        statusEl.textContent = j.engine ? "All done — " + j.engine + " ✓" : "All done ✓";
+      } catch (e) {
+        statusEl.textContent = "Oops — " + e.message;
+      }
+      btn.disabled = false;
+    });
+
+    function renderCase(c, idx) {
+      const steps = (c.steps || []).map((s) => "<li>" + esc(s) + "</li>").join("");
+      return (
+        "<article class=\"card tc\">" +
+        "<h4>" + esc(c.id || "TC-" + (idx + 1)) + " — " + esc(c.title || "Untitled") + "</h4>" +
+        (c.preconditions ? "<p class=\"precon\"><strong>Pre:</strong> " + esc(c.preconditions) + "</p>" : "") +
+        (steps ? "<ol class=\"steps\">" + steps + "</ol>" : "") +
+        (c.expected ? "<p><strong>Expected:</strong> " + esc(c.expected) + "</p>" : "") +
+        "</article>"
+      );
+    }
+  </script>
+</body>
+
+</html>
